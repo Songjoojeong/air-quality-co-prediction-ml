@@ -1,0 +1,6 @@
+# 하한 버전은 코드가 쓰는 API 기준 추정치 (원 실행 환경 버전은 미확인)
+pandas>=2.0
+numpy>=1.24
+scikit-learn>=1.2
+matplotlib>=3.7
+openpyxl>=3.1   # pd.read_excel("AirQualityUCI.xlsx")에 필요

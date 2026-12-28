@@ -17,7 +17,7 @@ import matplotlib.pyplot as plt
 
 from sklearn.base import clone
 
-from sklearn.model_selection import train_test_split, cross_val_score, KFold
+from sklearn.model_selection import cross_val_score, TimeSeriesSplit
 from sklearn.impute import SimpleImputer
 from sklearn.pipeline import Pipeline
 from sklearn.compose import ColumnTransformer
@@ -67,11 +67,18 @@ df = df.dropna(axis=1, how="all")
 df = df.replace(-200, np.nan)
 
 # Build datetime safely
-df["Datetime"] = pd.to_datetime(
-    df["Date"].astype(str) + " " + df["Time"].astype(str),
-    dayfirst=True,
-    errors="coerce"
-)
+# xlsx를 read_excel로 읽으면 Date는 이미 datetime64, Time은 datetime.time 객체다.
+# 이를 문자열("2004-03-10 18:00:00")로 붙인 뒤 dayfirst=True로 파싱하면 일·월이 뒤바뀌거나
+# (일>12인 날은) NaT가 되어 Hour/Day/Month/Weekday 대부분이 결측이 된다.
+# -> Date와 Time을 각각 해석해서 더한다. (CSV 원본 "10/03/2004", "18.00.00" 형식도 처리)
+if pd.api.types.is_datetime64_any_dtype(df["Date"]):
+    date_part = df["Date"].dt.normalize()
+else:
+    date_part = pd.to_datetime(df["Date"].astype(str), format="%d/%m/%Y", errors="coerce")
+time_part = pd.to_timedelta(df["Time"].astype(str).str.replace(".", ":", regex=False),
+                            errors="coerce")
+df["Datetime"] = date_part + time_part
+print("Unparsed Datetime rows:", int(df["Datetime"].isna().sum()))
 
 # Time-based features
 df["Hour"] = df["Datetime"].dt.hour
@@ -195,7 +202,13 @@ weather_only_features = [c for c in weather_only_features if c in df.columns]
 print("Full features:", full_features)
 print("Weather-only features:", weather_only_features)
 
-train_df, test_df = train_test_split(df, test_size=0.2, random_state=42)
+# 시간순 분할: 시간 단위 시계열이라 무작위 분할은 인접 시각(강한 자기상관)이
+# train/test에 섞여 성능이 과대평가된다. 앞 80% 기간=train, 뒤 20%=test.
+df = df.dropna(subset=["Datetime"]).sort_values("Datetime").reset_index(drop=True)
+split_idx = int(len(df) * 0.8)
+train_df, test_df = df.iloc[:split_idx].copy(), df.iloc[split_idx:].copy()
+print("Train period:", train_df["Datetime"].min(), "->", train_df["Datetime"].max())
+print("Test period :", test_df["Datetime"].min(), "->", test_df["Datetime"].max())
 
 y_train = train_df[target]
 y_test = test_df[target]
@@ -209,59 +222,32 @@ X_test_weather = test_df[weather_only_features]
 print("Train shape:", train_df.shape)
 print("Test shape :", test_df.shape)
 
-# def evaluate_regression_model(model, X_train, X_test, y_train, y_test, cv):
-#     model.fit(X_train, y_train)
-
-#     pred_train = model.predict(X_train)
-#     pred_test = model.predict(X_test)
-
-#     train_rmse = np.sqrt(mean_squared_error(y_train, pred_train))
-#     test_rmse = np.sqrt(mean_squared_error(y_test, pred_test))
-#     test_r2 = r2_score(y_test, pred_test)
-
-#     cv_rmse = -cross_val_score(
-#         model,
-#         X_train,
-#         y_train,
-#         cv=cv,
-#         scoring="neg_root_mean_squared_error"
-#     ).mean()
-
-#     return {
-#         "model": model,
-#         "train_rmse": train_rmse,
-#         "test_rmse": test_rmse,
-#         "test_r2": test_r2,
-#         "cv_rmse": cv_rmse,
-#         "pred_test": pred_test
-#     }
+def plot_actual_vs_predicted(y_true, y_pred, title, filename):
+    plt.figure(figsize=(6, 6))
+    plt.scatter(y_true, y_pred, alpha=0.5)
+    min_val = min(y_true.min(), y_pred.min())
+    max_val = max(y_true.max(), y_pred.max())
+    plt.plot([min_val, max_val], [min_val, max_val], linestyle="--")
+    plt.xlabel("Actual CO(GT)")
+    plt.ylabel("Predicted CO(GT)")
+    plt.title(title)
+    plt.tight_layout()
+    plt.savefig(filename, dpi=300)
+    plt.show()
 
 
-# def plot_actual_vs_predicted(y_true, y_pred, title, filename):
-#     plt.figure(figsize=(6, 6))
-#     plt.scatter(y_true, y_pred, alpha=0.5)
-#     min_val = min(y_true.min(), y_pred.min())
-#     max_val = max(y_true.max(), y_pred.max())
-#     plt.plot([min_val, max_val], [min_val, max_val], linestyle="--")
-#     plt.xlabel("Actual CO(GT)")
-#     plt.ylabel("Predicted CO(GT)")
-#     plt.title(title)
-#     plt.tight_layout()
-#     plt.savefig(filename, dpi=300)
-#     plt.show()
+def plot_residuals(y_true, y_pred, title, filename):
+    residuals = y_true - y_pred
+    plt.figure(figsize=(6, 6))
+    plt.scatter(y_pred, residuals, alpha=0.5)
+    plt.axhline(0, linestyle="--")
+    plt.xlabel("Predicted CO(GT)")
+    plt.ylabel("Residuals")
+    plt.title(title)
+    plt.tight_layout()
+    plt.savefig(filename, dpi=300)
+    plt.show()
 
-
-# def plot_residuals(y_true, y_pred, title, filename):
-#     residuals = y_true - y_pred
-#     plt.figure(figsize=(6, 6))
-#     plt.scatter(y_pred, residuals, alpha=0.5)
-#     plt.axhline(0, linestyle="--")
-#     plt.xlabel("Predicted CO(GT)")
-#     plt.ylabel("Residuals")
-#     plt.title(title)
-#     plt.tight_layout()
-#     plt.savefig(filename, dpi=300)
-#     plt.show()
 
 def evaluate_regression_model(model, X_train, X_test, y_train, y_test, cv):
     # Create an independent copy of the model pipeline
@@ -296,7 +282,8 @@ def evaluate_regression_model(model, X_train, X_test, y_train, y_test, cv):
         "pred_test": pred_test
     }
 
-cv = KFold(n_splits=5, shuffle=True, random_state=42)
+# CV도 시간순(TimeSeriesSplit): train 구간 안에서 과거로 학습, 이후 구간으로 검증
+cv = TimeSeriesSplit(n_splits=5)
 
 # Linear Regression pipeline
 lr_pipeline = Pipeline([
